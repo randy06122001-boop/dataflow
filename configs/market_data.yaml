@@ -1,0 +1,114 @@
+# DataFlow Pipeline Config — Financial Market Data
+# =================================================
+# This config downloads market data from Yahoo Finance,
+# applies standard transformations, runs quality checks,
+# and outputs a clean Parquet file.
+
+pipeline:
+  name: market_data
+  output_dir: data/processed
+  quality_report_dir: data/quality_reports
+  run_log: data/run_history.json
+
+# --- Ingestion ---
+ingestion:
+  type: yahoo_finance
+  name: "Market Data Ingestor"
+  tickers:
+    - SPY       # S&P 500 ETF
+    - QQQ       # Nasdaq 100 ETF
+    - IWM       # Russell 2000 ETF
+    - GLD       # Gold ETF
+    - SLV       # Silver ETF
+    - TLT       # 20+ Year Treasury ETF
+    - ^VIX      # Volatility Index
+    - DX-Y.NYB  # US Dollar Index
+    - USO       # Oil ETF
+    - BTC-USD   # Bitcoin
+  period: "2y"
+  interval: "1d"
+
+# --- Transformations ---
+transforms:
+  - type: sort
+    by: [Ticker, Date]
+    ascending: [true, true]
+
+  - type: deduplicate
+    subset: [Ticker, Date]
+    keep: last
+
+  - type: fill_na
+    mapping:
+      Volume: 0
+      Dividends: 0
+      Stock_Splits: 0
+
+  - type: rolling
+    column: Close
+    window: 20
+    func: mean
+    output: SMA_20
+    group_by: Ticker
+
+  - type: rolling
+    column: Close
+    window: 50
+    func: mean
+    output: SMA_50
+    group_by: Ticker
+
+  - type: rolling
+    column: Daily_Return
+    window: 20
+    func: std
+    output: Volatility_20d
+    group_by: Ticker
+
+  - type: rolling
+    column: Volume
+    window: 20
+    func: mean
+    output: Avg_Volume_20d
+    group_by: Ticker
+
+# --- Quality Checks ---
+quality_checks:
+  - type: completeness_check
+    threshold: 0.90
+    weight: 2.0
+
+  - type: null_check
+    columns: [Close, Open, High, Low, Volume, Ticker, Date]
+    threshold: 0.02
+    weight: 2.0
+
+  - type: freshness_check
+    date_column: Date
+    max_age_days: 5
+    weight: 1.5
+
+  - type: anomaly_check
+    columns: [Daily_Return, Volume]
+    z_threshold: 4.0
+    weight: 1.0
+
+  - type: range_check
+    weight: 1.0
+    rules:
+      - column: Close
+        min: 0
+      - column: Volume
+        min: 0
+      - column: Daily_Return
+        min: -0.5
+        max: 0.5
+
+  - type: uniqueness_check
+    columns: [Ticker, Date]
+    weight: 1.5
+
+# --- Output ---
+output:
+  format: parquet
+  filename: market_data_latest
