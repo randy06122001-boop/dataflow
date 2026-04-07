@@ -8,3 +8,4 @@ apscheduler>=3.10
 streamlit>=1.30
 plotly>=5.18
 pyarrow>=14.0
+sqlalchemy>=2.0

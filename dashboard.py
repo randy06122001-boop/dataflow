@@ -6,9 +6,13 @@ import numpy as np
 import json
 import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 from pathlib import Path
 from datetime import datetime
+import sys
+import os
+
+# Ensure project root is on path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # --- Page Config ---
 st.set_page_config(
@@ -22,88 +26,54 @@ st.set_page_config(
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    
-    .stApp {
-        font-family: 'Inter', sans-serif;
-    }
+    html, body, .stApp { font-family: 'Inter', sans-serif; }
     .metric-card {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
         border: 1px solid #334155;
         border-radius: 12px;
         padding: 20px;
         text-align: center;
+        margin-bottom: 8px;
     }
-    .metric-value {
-        font-size: 2.2rem;
-        font-weight: 700;
-        color: #f8fafc;
-        margin: 0;
-    }
-    .metric-label {
-        font-size: 0.85rem;
-        color: #94a3b8;
-        margin-top: 4px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-    }
-    .quality-pass { color: #4ade80; }
-    .quality-fail { color: #f87171; }
-    .quality-warn { color: #fbbf24; }
-    
-    div[data-testid="stSidebar"] {
-        background: #0f172a;
-    }
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        border-radius: 8px;
-        padding: 8px 16px;
-    }
+    .metric-value { font-size: 2.2rem; font-weight: 700; color: #f8fafc; margin: 0; }
+    .metric-label { font-size: 0.85rem; color: #94a3b8; margin-top: 4px;
+                    text-transform: uppercase; letter-spacing: 0.05em; }
 </style>
 """, unsafe_allow_html=True)
 
 
-# --- Helper functions ---
+# --- Helpers ---
 
-def load_data():
-    """Load the most recent processed dataset."""
-    processed_dir = Path("data/processed")
-    if not processed_dir.exists():
-        return None
-
-    # Find latest parquet or csv
-    files = sorted(processed_dir.glob("*.parquet"), key=lambda p: p.stat().st_mtime, reverse=True)
+def get_latest_parquet():
+    """Find the most recently modified parquet or csv in data/processed/."""
+    processed = Path("data/processed")
+    if not processed.exists():
+        return None, None
+    files = sorted(processed.glob("*.parquet"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
-        files = sorted(processed_dir.glob("*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(processed.glob("*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
-        return None
-
-    path = files[0]
-    if path.suffix == ".parquet":
-        return pd.read_parquet(path), path
-    else:
-        return pd.read_csv(path), path
+        return None, None
+    p = files[0]
+    df = pd.read_parquet(p) if p.suffix == ".parquet" else pd.read_csv(p)
+    return df, p
 
 
 def load_quality_reports():
-    """Load all quality reports."""
     report_dir = Path("data/quality_reports")
     if not report_dir.exists():
         return []
-
     reports = []
     for f in sorted(report_dir.glob("*.json"), reverse=True):
         try:
             with open(f) as fh:
                 reports.append(json.load(fh))
         except Exception:
-            continue
+            pass
     return reports
 
 
 def load_run_history():
-    """Load pipeline run history."""
     path = Path("data/run_history.json")
     if not path.exists():
         return []
@@ -114,43 +84,54 @@ def load_run_history():
         return []
 
 
-def quality_score_color(score):
-    if score >= 90:
-        return "#4ade80"
-    elif score >= 70:
-        return "#fbbf24"
-    else:
-        return "#f87171"
+def quality_color(score):
+    if score >= 90: return "#4ade80"
+    if score >= 70: return "#fbbf24"
+    return "#f87171"
 
+
+def run_pipeline():
+    """Run the market data pipeline and reload the app."""
+    from dataflow.pipeline import Pipeline
+    with st.spinner("Running pipeline — downloading market data..."):
+        try:
+            p = Pipeline("configs/market_data.yaml")
+            result = p.run()
+            if result["status"] == "success":
+                st.success(f"Pipeline complete — {result['stages']['output']['rows']:,} rows loaded.")
+                st.rerun()
+            else:
+                st.error(f"Pipeline failed: {result.get('error', 'Unknown error')}")
+        except Exception as e:
+            st.error(f"Error: {e}")
+
+
+# --- Auto-run on first load ---
+df, data_path = get_latest_parquet()
+
+if df is None:
+    # Create necessary dirs
+    Path("data/processed").mkdir(parents=True, exist_ok=True)
+    Path("data/quality_reports").mkdir(parents=True, exist_ok=True)
 
 # --- Sidebar ---
-
 st.sidebar.title("📊 DataFlow")
 st.sidebar.caption("Modular Data Pipeline Framework")
 st.sidebar.divider()
 
 page = st.sidebar.radio("Navigation", [
-    "Overview",
-    "Data Explorer",
-    "Quality Report",
-    "Pipeline History",
-    "LLM Query",
+    "Overview", "Data Explorer", "Quality Report", "Pipeline History", "LLM Query"
 ])
 
 st.sidebar.divider()
-st.sidebar.caption(f"Last refreshed: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
 
-# Refresh button
-if st.sidebar.button("🔄 Refresh Data"):
+# Run pipeline button always visible
+if st.sidebar.button("▶ Run Pipeline", type="primary", use_container_width=True):
+    run_pipeline()
+
+st.sidebar.caption(f"Refreshed: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+if st.sidebar.button("🔄 Refresh", use_container_width=True):
     st.rerun()
-
-
-# --- Load data ---
-data_result = load_data()
-if data_result:
-    df, data_path = data_result
-else:
-    df, data_path = None, None
 
 quality_reports = load_quality_reports()
 run_history = load_run_history()
@@ -161,121 +142,85 @@ run_history = load_run_history()
 # ==========================
 if page == "Overview":
     st.title("DataFlow Dashboard")
-    st.caption("Pipeline monitoring, data quality, and analytics")
+    st.caption("Pipeline monitoring · Data quality · Market analytics")
 
     if df is None:
-        st.warning("No processed data found. Run `python -m dataflow.cli run configs/market_data.yaml` first.")
+        st.info("No data loaded yet. Click **▶ Run Pipeline** in the sidebar to fetch market data.")
         st.stop()
 
-    # --- Metrics Row ---
-    col1, col2, col3, col4, col5 = st.columns(5)
-
-    with col1:
-        st.markdown(f"""
-        <div class="metric-card">
-            <p class="metric-value">{len(df):,}</p>
-            <p class="metric-label">Total Rows</p>
-        </div>""", unsafe_allow_html=True)
-
-    with col2:
-        st.markdown(f"""
-        <div class="metric-card">
-            <p class="metric-value">{len(df.columns)}</p>
-            <p class="metric-label">Columns</p>
-        </div>""", unsafe_allow_html=True)
-
-    with col3:
-        n_tickers = df["Ticker"].nunique() if "Ticker" in df.columns else 0
-        st.markdown(f"""
-        <div class="metric-card">
-            <p class="metric-value">{n_tickers}</p>
-            <p class="metric-label">Assets</p>
-        </div>""", unsafe_allow_html=True)
-
-    with col4:
+    # Metrics
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        st.markdown(f'<div class="metric-card"><p class="metric-value">{len(df):,}</p>'
+                    f'<p class="metric-label">Rows</p></div>', unsafe_allow_html=True)
+    with c2:
+        st.markdown(f'<div class="metric-card"><p class="metric-value">{len(df.columns)}</p>'
+                    f'<p class="metric-label">Columns</p></div>', unsafe_allow_html=True)
+    with c3:
+        n = df["Ticker"].nunique() if "Ticker" in df.columns else 0
+        st.markdown(f'<div class="metric-card"><p class="metric-value">{n}</p>'
+                    f'<p class="metric-label">Assets</p></div>', unsafe_allow_html=True)
+    with c4:
         if quality_reports:
-            qscore = quality_reports[0]["overall_score"]
-            color = quality_score_color(qscore)
+            qs = quality_reports[0]["overall_score"]
+            col = quality_color(qs)
         else:
-            qscore = "—"
-            color = "#94a3b8"
-        st.markdown(f"""
-        <div class="metric-card">
-            <p class="metric-value" style="color: {color}">{qscore}</p>
-            <p class="metric-label">Quality Score</p>
-        </div>""", unsafe_allow_html=True)
-
-    with col5:
-        n_runs = len(run_history)
-        st.markdown(f"""
-        <div class="metric-card">
-            <p class="metric-value">{n_runs}</p>
-            <p class="metric-label">Pipeline Runs</p>
-        </div>""", unsafe_allow_html=True)
+            qs, col = "—", "#94a3b8"
+        st.markdown(f'<div class="metric-card"><p class="metric-value" style="color:{col}">{qs}</p>'
+                    f'<p class="metric-label">Quality Score</p></div>', unsafe_allow_html=True)
+    with c5:
+        st.markdown(f'<div class="metric-card"><p class="metric-value">{len(run_history)}</p>'
+                    f'<p class="metric-label">Runs</p></div>', unsafe_allow_html=True)
 
     st.divider()
 
-    # --- Charts ---
     left, right = st.columns(2)
 
     with left:
         st.subheader("Price Trends (Normalized)")
-        if "Ticker" in df.columns and "Date" in df.columns and "Close" in df.columns:
-            # Normalize to 100 base
-            norm_df = df.copy()
-            norm_df["Date"] = pd.to_datetime(norm_df["Date"])
-            first_prices = norm_df.groupby("Ticker")["Close"].transform("first")
-            norm_df["Normalized"] = (norm_df["Close"] / first_prices) * 100
-
-            fig = px.line(
-                norm_df, x="Date", y="Normalized", color="Ticker",
-                template="plotly_dark",
-            )
-            fig.update_layout(
-                height=400, margin=dict(l=20, r=20, t=30, b=20),
-                legend=dict(orientation="h", y=-0.15),
-                yaxis_title="Indexed (100 = Start)",
-            )
+        if {"Ticker", "Date", "Close"}.issubset(df.columns):
+            ndf = df.copy()
+            ndf["Date"] = pd.to_datetime(ndf["Date"], utc=True)
+            first_px = ndf.groupby("Ticker")["Close"].transform("first")
+            ndf["Indexed"] = (ndf["Close"] / first_px) * 100
+            fig = px.line(ndf, x="Date", y="Indexed", color="Ticker", template="plotly_dark")
+            fig.update_layout(height=400, margin=dict(l=10, r=10, t=30, b=10),
+                              legend=dict(orientation="h", y=-0.2),
+                              yaxis_title="Indexed (100 = start)")
             st.plotly_chart(fig, use_container_width=True)
 
     with right:
-        st.subheader("Volatility Heatmap (20d)")
-        if "Ticker" in df.columns and "Volatility_20d" in df.columns:
-            vol_df = df.copy()
-            vol_df["Date"] = pd.to_datetime(vol_df["Date"])
-            vol_df["Month"] = vol_df["Date"].dt.to_period("M").astype(str)
-
-            pivot = vol_df.groupby(["Ticker", "Month"])["Volatility_20d"].mean().reset_index()
-            pivot_table = pivot.pivot(index="Ticker", columns="Month", values="Volatility_20d")
-
-            # Keep last 12 months
-            pivot_table = pivot_table.iloc[:, -12:]
-
-            fig = px.imshow(
-                pivot_table, aspect="auto",
-                color_continuous_scale="YlOrRd",
-                template="plotly_dark",
-            )
-            fig.update_layout(
-                height=400, margin=dict(l=20, r=20, t=30, b=20),
-            )
+        st.subheader("20-Day Volatility Heatmap")
+        if {"Ticker", "Date", "Volatility_20d"}.issubset(df.columns):
+            vdf = df.copy()
+            vdf["Date"] = pd.to_datetime(vdf["Date"], utc=True)
+            vdf["Month"] = vdf["Date"].dt.to_period("M").astype(str)
+            pivot = vdf.groupby(["Ticker", "Month"])["Volatility_20d"].mean().reset_index()
+            pt = pivot.pivot(index="Ticker", columns="Month", values="Volatility_20d").iloc[:, -12:]
+            fig = px.imshow(pt, aspect="auto", color_continuous_scale="YlOrRd", template="plotly_dark")
+            fig.update_layout(height=400, margin=dict(l=10, r=10, t=30, b=10))
             st.plotly_chart(fig, use_container_width=True)
 
-    # --- Quality trend ---
+    # Daily returns distribution
+    if {"Ticker", "Daily_Return"}.issubset(df.columns):
+        st.subheader("Daily Return Distribution")
+        tickers_sel = st.multiselect("Select tickers", sorted(df["Ticker"].unique()),
+                                     default=sorted(df["Ticker"].unique())[:5])
+        filt = df[df["Ticker"].isin(tickers_sel)] if tickers_sel else df
+        fig = px.violin(filt, x="Ticker", y="Daily_Return", box=True,
+                        template="plotly_dark", color="Ticker")
+        fig.update_layout(height=350, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
+        st.plotly_chart(fig, use_container_width=True)
+
+    # Quality trend
     if len(quality_reports) > 1:
-        st.subheader("Quality Score Trend")
-        q_df = pd.DataFrame([
-            {"timestamp": r["timestamp"][:19], "score": r["overall_score"]}
-            for r in quality_reports
-        ])
-        q_df["timestamp"] = pd.to_datetime(q_df["timestamp"])
-        fig = px.line(q_df, x="timestamp", y="score", template="plotly_dark",
-                      markers=True)
-        fig.update_layout(
-            height=250, margin=dict(l=20, r=20, t=20, b=20),
-            yaxis=dict(range=[0, 100]),
-            yaxis_title="Score",
-        )
+        st.subheader("Quality Score Over Time")
+        qdf = pd.DataFrame([{"ts": r["timestamp"][:19], "score": r["overall_score"]}
+                             for r in quality_reports])
+        qdf["ts"] = pd.to_datetime(qdf["ts"])
+        fig = px.line(qdf, x="ts", y="score", template="plotly_dark", markers=True)
+        fig.update_layout(height=250, margin=dict(l=10, r=10, t=20, b=10),
+                          yaxis=dict(range=[0, 100]))
         fig.add_hline(y=90, line_dash="dash", line_color="#4ade80", opacity=0.5)
         fig.add_hline(y=70, line_dash="dash", line_color="#fbbf24", opacity=0.5)
         st.plotly_chart(fig, use_container_width=True)
@@ -288,63 +233,51 @@ elif page == "Data Explorer":
     st.title("Data Explorer")
 
     if df is None:
-        st.warning("No data loaded.")
+        st.info("Run the pipeline first.")
         st.stop()
 
-    # Filters
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
+    c1, c2, c3 = st.columns(3)
+    with c1:
         if "Ticker" in df.columns:
-            tickers = st.multiselect("Ticker", options=sorted(df["Ticker"].unique()),
-                                     default=sorted(df["Ticker"].unique())[:3])
+            tickers = st.multiselect("Tickers", sorted(df["Ticker"].unique()),
+                                     default=sorted(df["Ticker"].unique())[:4])
         else:
-            tickers = None
-
-    with col2:
+            tickers = []
+    with c2:
         if "Date" in df.columns:
-            df["Date"] = pd.to_datetime(df["Date"])
-            min_date = df["Date"].min().date()
-            max_date = df["Date"].max().date()
-            date_range = st.date_input("Date Range", value=(min_date, max_date),
-                                       min_value=min_date, max_value=max_date)
+            df["Date"] = pd.to_datetime(df["Date"], utc=True)
+            min_d, max_d = df["Date"].dt.date.min(), df["Date"].dt.date.max()
+            date_range = st.date_input("Date Range", value=(min_d, max_d),
+                                       min_value=min_d, max_value=max_d)
+        else:
+            date_range = None
+    with c3:
+        num_cols = df.select_dtypes("number").columns.tolist()
+        default_y = "Close" if "Close" in num_cols else num_cols[0]
+        y_col = st.selectbox("Metric", num_cols, index=num_cols.index(default_y))
 
-    with col3:
-        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
-        y_col = st.selectbox("Metric", options=numeric_cols, index=numeric_cols.index("Close") if "Close" in numeric_cols else 0)
-
-    # Apply filters
-    filtered = df.copy()
+    filt = df.copy()
     if tickers and "Ticker" in df.columns:
-        filtered = filtered[filtered["Ticker"].isin(tickers)]
-    if "Date" in df.columns and len(date_range) == 2:
-        filtered = filtered[
-            (filtered["Date"].dt.date >= date_range[0]) &
-            (filtered["Date"].dt.date <= date_range[1])
-        ]
+        filt = filt[filt["Ticker"].isin(tickers)]
+    if date_range and len(date_range) == 2 and "Date" in filt.columns:
+        filt = filt[(filt["Date"].dt.date >= date_range[0]) &
+                    (filt["Date"].dt.date <= date_range[1])]
 
-    # Chart
-    if "Ticker" in filtered.columns and "Date" in filtered.columns:
-        fig = px.line(filtered, x="Date", y=y_col, color="Ticker", template="plotly_dark")
-        fig.update_layout(height=450, margin=dict(l=20, r=20, t=30, b=20))
+    if "Ticker" in filt.columns and "Date" in filt.columns:
+        fig = px.line(filt, x="Date", y=y_col, color="Ticker", template="plotly_dark")
+        fig.update_layout(height=450, margin=dict(l=10, r=10, t=30, b=10))
         st.plotly_chart(fig, use_container_width=True)
 
-    # Schema
-    with st.expander("Schema & Profiling", expanded=False):
-        schema_data = []
-        for col_name in filtered.columns:
-            schema_data.append({
-                "Column": col_name,
-                "Type": str(filtered[col_name].dtype),
-                "Non-Null": filtered[col_name].notna().sum(),
-                "Null %": f"{filtered[col_name].isnull().mean():.1%}",
-                "Unique": filtered[col_name].nunique(),
-            })
-        st.dataframe(pd.DataFrame(schema_data), use_container_width=True, hide_index=True)
+    with st.expander("Schema", expanded=False):
+        schema = [{"Column": c, "Type": str(filt[c].dtype),
+                   "Non-Null": int(filt[c].notna().sum()),
+                   "Null %": f"{filt[c].isnull().mean():.1%}",
+                   "Unique": int(filt[c].nunique())}
+                  for c in filt.columns]
+        st.dataframe(pd.DataFrame(schema), use_container_width=True, hide_index=True)
 
-    # Data table
-    st.subheader("Data Table")
-    st.dataframe(filtered.tail(100), use_container_width=True, hide_index=True)
+    st.subheader(f"Last 200 rows ({len(filt):,} total)")
+    st.dataframe(filt.tail(200), use_container_width=True, hide_index=True)
 
 
 # ==========================
@@ -354,59 +287,49 @@ elif page == "Quality Report":
     st.title("Data Quality Report")
 
     if not quality_reports:
-        st.warning("No quality reports found. Run a pipeline first.")
+        st.info("Run the pipeline to generate a quality report.")
         st.stop()
 
-    report = quality_reports[0]  # Most recent
-
-    # Overall score
+    report = quality_reports[0]
     score = report["overall_score"]
-    color = quality_score_color(score)
+    col = quality_color(score)
 
     st.markdown(f"""
-    <div style="text-align: center; padding: 30px;">
-        <h1 style="font-size: 4rem; color: {color}; margin: 0;">{score:.1f}</h1>
-        <p style="color: #94a3b8; font-size: 1.1rem;">Overall Quality Score</p>
-    </div>
-    """, unsafe_allow_html=True)
+    <div style="text-align:center;padding:24px 0">
+        <span style="font-size:3.5rem;font-weight:700;color:{col}">{score:.1f}</span>
+        <span style="font-size:1.2rem;color:#94a3b8"> / 100</span>
+        <p style="color:#94a3b8;margin:4px 0">Overall Quality Score</p>
+    </div>""", unsafe_allow_html=True)
 
-    # Summary metrics
-    summary = report["summary"]
+    s = report["summary"]
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Checks", summary["total_checks"])
-    c2.metric("Passed", summary["passed"])
-    c3.metric("Failed", summary["failed"])
-    c4.metric("Warnings", summary["warnings"])
+    c1.metric("Total Checks", s["total_checks"])
+    c2.metric("Passed ✅", s["passed"])
+    c3.metric("Failed ❌", s["failed"])
+    c4.metric("Warnings ⚠️", s["warnings"])
 
     st.divider()
 
-    # Individual checks
-    st.subheader("Check Details")
-    for check in report["checks"]:
-        status = check.get("status", "?")
+    st.subheader("Check Results")
+    for chk in report["checks"]:
+        status = chk.get("status", "?")
         icon = {"pass": "✅", "fail": "❌", "warn": "⚠️", "error": "🔴"}.get(status, "❓")
-        check_score = check.get("score", 0)
+        sc = chk.get("score", 0)
+        with st.expander(f"{icon} **{chk['type']}** — {chk['message']}  `score: {sc:.2f}`"):
+            if chk.get("details"):
+                st.json(chk["details"])
 
-        with st.expander(f"{icon} {check['type']} — {check['message']} (score: {check_score:.2f})"):
-            if check.get("details"):
-                st.json(check["details"])
-
-    # Score breakdown chart
     if len(report["checks"]) > 1:
         st.subheader("Score Breakdown")
-        check_df = pd.DataFrame([
-            {"Check": c["type"], "Score": c.get("score", 0) * 100, "Weight": c.get("weight", 1)}
-            for c in report["checks"]
-        ])
-        fig = px.bar(check_df, x="Check", y="Score", template="plotly_dark",
-                     color="Score", color_continuous_scale=["#f87171", "#fbbf24", "#4ade80"])
-        fig.update_layout(
-            height=350, margin=dict(l=20, r=20, t=30, b=20),
-            yaxis=dict(range=[0, 100]),
-            showlegend=False,
-        )
-        fig.add_hline(y=90, line_dash="dash", line_color="#4ade80", opacity=0.5, annotation_text="Good")
-        fig.add_hline(y=70, line_dash="dash", line_color="#fbbf24", opacity=0.5, annotation_text="Warning")
+        cdf = pd.DataFrame([{"Check": c["type"], "Score": c.get("score", 0) * 100}
+                             for c in report["checks"]])
+        fig = px.bar(cdf, x="Check", y="Score", template="plotly_dark",
+                     color="Score", color_continuous_scale=["#f87171", "#fbbf24", "#4ade80"],
+                     range_color=[0, 100])
+        fig.update_layout(height=320, margin=dict(l=10, r=10, t=20, b=10),
+                          yaxis=dict(range=[0, 100]), showlegend=False)
+        fig.add_hline(y=90, line_dash="dash", line_color="#4ade80", opacity=0.5)
+        fig.add_hline(y=70, line_dash="dash", line_color="#fbbf24", opacity=0.5)
         st.plotly_chart(fig, use_container_width=True)
 
 
@@ -417,46 +340,41 @@ elif page == "Pipeline History":
     st.title("Pipeline Run History")
 
     if not run_history:
-        st.warning("No runs recorded yet.")
+        st.info("No runs recorded yet.")
         st.stop()
 
-    # Summary
-    successful = sum(1 for r in run_history if r["status"] == "success")
-    failed = sum(1 for r in run_history if r["status"] == "failed")
-    avg_time = np.mean([r["elapsed_seconds"] for r in run_history])
+    ok = sum(1 for r in run_history if r["status"] == "success")
+    fail = sum(1 for r in run_history if r["status"] == "failed")
+    avg_t = np.mean([r["elapsed_seconds"] for r in run_history])
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Total Runs", len(run_history))
-    c2.metric("Successful", successful)
-    c3.metric("Failed", failed)
-    c4.metric("Avg Duration", f"{avg_time:.1f}s")
+    c2.metric("Successful", ok)
+    c3.metric("Failed", fail)
+    c4.metric("Avg Duration", f"{avg_t:.1f}s")
 
     st.divider()
 
-    # Run history table
-    hist_data = []
-    for run in reversed(run_history[-20:]):
-        q_score = run.get("stages", {}).get("quality", {}).get("overall_score", "—")
-        hist_data.append({
-            "Status": "✅" if run["status"] == "success" else "❌",
-            "Pipeline": run["pipeline"],
-            "Started": run["started_at"][:19],
-            "Duration": f"{run['elapsed_seconds']}s",
-            "Quality": q_score,
-            "Rows": run.get("stages", {}).get("output", {}).get("rows", "—"),
+    rows = []
+    for r in reversed(run_history[-30:]):
+        qs = r.get("stages", {}).get("quality", {}).get("overall_score", "—")
+        rows.append({
+            "": "✅" if r["status"] == "success" else "❌",
+            "Pipeline": r["pipeline"],
+            "Started": r["started_at"][:19],
+            "Duration": f"{r['elapsed_seconds']}s",
+            "Quality": qs,
+            "Rows": r.get("stages", {}).get("output", {}).get("rows", "—"),
         })
-    st.dataframe(pd.DataFrame(hist_data), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    # Duration chart
-    st.subheader("Run Duration Over Time")
-    dur_df = pd.DataFrame([
-        {"time": r["started_at"][:19], "seconds": r["elapsed_seconds"], "status": r["status"]}
-        for r in run_history
-    ])
-    dur_df["time"] = pd.to_datetime(dur_df["time"])
-    fig = px.scatter(dur_df, x="time", y="seconds", color="status", template="plotly_dark",
+    st.subheader("Run Duration")
+    ddf = pd.DataFrame([{"time": r["started_at"][:19], "seconds": r["elapsed_seconds"],
+                          "status": r["status"]} for r in run_history])
+    ddf["time"] = pd.to_datetime(ddf["time"])
+    fig = px.scatter(ddf, x="time", y="seconds", color="status", template="plotly_dark",
                      color_discrete_map={"success": "#4ade80", "failed": "#f87171"})
-    fig.update_layout(height=300, margin=dict(l=20, r=20, t=20, b=20))
+    fig.update_layout(height=280, margin=dict(l=10, r=10, t=20, b=10))
     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -465,64 +383,68 @@ elif page == "Pipeline History":
 # ==========================
 elif page == "LLM Query":
     st.title("Natural Language Query")
-    st.caption("Ask questions about your data using natural language. Requires LM Studio running at localhost:1234.")
 
     if df is None:
-        st.warning("No data loaded.")
+        st.info("Run the pipeline first.")
         st.stop()
 
-    st.info(f"Dataset: {len(df):,} rows × {len(df.columns)} columns | "
-            f"Columns: {', '.join(df.columns[:8])}{'...' if len(df.columns) > 8 else ''}")
+    st.info(f"Dataset: **{len(df):,} rows × {len(df.columns)} cols** — "
+            f"{', '.join(list(df.columns[:8]))}{'...' if len(df.columns) > 8 else ''}")
 
-    # Query input
-    question = st.text_input("Ask a question about your data:",
-                             placeholder="e.g., What is the average daily return for each ticker?")
+    # LLM config
+    with st.sidebar:
+        st.subheader("LLM Settings")
+        api_base = st.text_input("API Base URL", value="http://localhost:1234/v1",
+                                  help="LM Studio or any OpenAI-compatible endpoint")
+        model = st.text_input("Model name", value="local-model")
+        st.caption("Requires a running LM Studio instance or OpenAI-compatible API.")
 
-    api_base = st.sidebar.text_input("LLM API Base", value="http://localhost:1234/v1")
+    st.subheader("Ask a question about your data")
+    question = st.text_input("", placeholder="e.g. What is the average daily return for each ticker?")
 
     if st.button("Run Query", type="primary") and question:
-        with st.spinner("Querying LLM..."):
+        with st.spinner("Generating answer..."):
             try:
                 from dataflow.llm import LLMQueryEngine
-                engine = LLMQueryEngine(df=df, api_base=api_base)
+                engine = LLMQueryEngine(df=df, api_base=api_base, model=model)
                 result = engine.query(question)
 
                 if result["success"]:
                     st.subheader("Generated Code")
                     st.code(result["code"], language="python")
-
                     st.subheader("Result")
-                    # Try to parse as DataFrame for nice display
+                    # Try to render as dataframe if possible
+                    import re
                     try:
-                        result_val = eval(result["code"].split("result = ")[-1].split("\n")[0],
-                                          {"df": df, "pd": pd, "np": np})
-                        if isinstance(result_val, (pd.DataFrame, pd.Series)):
-                            st.dataframe(result_val, use_container_width=True)
+                        local_ns = {"df": df, "pd": pd, "np": np}
+                        exec(result["code"], local_ns)
+                        val = local_ns.get("result")
+                        if isinstance(val, (pd.DataFrame, pd.Series)):
+                            st.dataframe(val, use_container_width=True)
                         else:
-                            st.write(result["result"])
+                            st.write(val)
                     except Exception:
                         st.write(result["result"])
                 else:
                     st.error(f"Query failed: {result['error']}")
-                    st.caption("Make sure LM Studio is running with a model loaded at the configured endpoint.")
+                    st.caption("Make sure your LLM endpoint is running and reachable from this environment.")
 
             except Exception as e:
                 st.error(f"Connection error: {e}")
-                st.caption("Make sure LM Studio is running at the configured endpoint.")
+                st.markdown("""
+**On Streamlit Cloud**, the LLM query page requires an external OpenAI-compatible API endpoint
+(LM Studio only works locally). Options:
+- Point the API Base URL to an OpenAI key endpoint: `https://api.openai.com/v1`
+- Or run the dashboard locally: `streamlit run dashboard.py`
+""")
 
-    # Example queries
-    with st.expander("Example queries"):
-        examples = [
+    with st.expander("Example questions"):
+        for ex in [
             "What is the average daily return for each ticker?",
-            "Which ticker has the highest volatility?",
-            "Show me the correlation matrix of closing prices",
-            "What are the top 5 trading days by volume for SPY?",
+            "Which ticker has the highest 20-day volatility?",
+            "Show the top 5 trading days by volume for SPY",
+            "What is the correlation between BTC-USD and QQQ daily returns?",
             "What is the max drawdown for each ticker?",
-            "Compare the Sharpe ratio for all tickers",
-        ]
-        for ex in examples:
+            "Compare SMA_20 vs SMA_50 crossovers for GLD",
+        ]:
             st.code(ex, language=None)
-
-    # Query history
-    if "query_history" not in st.session_state:
-        st.session_state.query_history = []
